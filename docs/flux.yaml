@@ -90,7 +90,7 @@ spec:
       serviceAccountName: flux
       containers:
         - name: flux
-          image: molnar33/kube-gitops
+          image: molnar33/kube-gitops:v3
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
