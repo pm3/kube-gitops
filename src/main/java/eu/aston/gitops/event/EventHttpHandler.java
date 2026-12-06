@@ -38,12 +38,14 @@ public class EventHttpHandler implements HttpHandler {
                 evenData.put("body", exchange.getRequestBody().readAllBytes());
                 evenData.put("headers", exchange.getRequestHeaders());
                 parseQueryParams(evenData, exchange.getRequestURI().getQuery());
-                boolean ok = eventCtx.exec(eventName, evenData);
-                if (!ok && eventName.lastIndexOf('/') > 1) {
+                ExecResult result = eventCtx.exec(eventName, evenData);
+                if (result == ExecResult.UNKNOWN && eventName.lastIndexOf('/') > 1) {
                     eventName = eventName.substring(0, eventName.lastIndexOf('/') + 1);
-                    ok = eventCtx.exec(eventName, evenData);
+                    result = eventCtx.exec(eventName, evenData);
                 }
-                if (ok) {
+                // PENDING means a run is in progress and this event will be covered by the next
+                // one - it is accepted, so the webhook client must not see it as a failed delivery
+                if (result.accepted()) {
                     status = 200;
                     if (evenData.get("response.body") instanceof byte[] bresp) {
                         body = bresp;

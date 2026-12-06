@@ -13,6 +13,7 @@ import eu.aston.gitops.task.GitTask;
 import eu.aston.gitops.task.OciTask;
 import eu.aston.gitops.task.RepoTask;
 import eu.aston.gitops.utils.GsonPath;
+import eu.aston.gitops.utils.Period;
 import eu.aston.gitops.utils.YamlGsonParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +35,9 @@ public class Main {
     public static final String OCI_PREFIX = "/oci/";
     public static final String ENCRYPT_PREFIX = "/encrypt/";
     public static final String REPO_PREFIX = "/repo/";
+
+    /** how often syncPeriod is evaluated; it sets the granularity of the periodic run */
+    private static final long PERIOD_TICK = Duration.ofSeconds(15).toMillis();
 
     public static void main(String[] args) {
         try {
@@ -58,10 +62,15 @@ public class Main {
             timer.schedule(main.timerTask(() -> main.eventCtx.exec(RELOAD_PATH)), period, period);
 
             main.eventCtx.addAsync(RELOAD_PATH, (data) -> main.reload());
-            main.eventCtx.addAsync(REPO_PREFIX, main::createRepoReload);
+            // registering a repo task is cheap, so it runs inline on the http thread: as an async
+            // event two webhooks for different registries would coalesce and one would be lost
+            main.eventCtx.addBlocked(REPO_PREFIX, main::createRepoReload);
 
             long start = (((System.currentTimeMillis() / 60_000L)) * 60_000L) + 61_000;
             timer.schedule(main.timerTask(main.eventCtx::checkCronNow), new Date(start), 60_000);
+
+            // drives syncPeriod: runs a task again once its period elapsed since the last run finished
+            timer.schedule(main.timerTask(main.eventCtx::checkPeriodNow), PERIOD_TICK, PERIOD_TICK);
 
             int port = 8080;
             HttpServer httpServer = HttpServer.create(new InetSocketAddress(port), 0);
@@ -118,6 +127,7 @@ public class Main {
                             eventCtx.addAsync(path, gitTask);
                         }
                         gitTask.reload(data, yaml);
+                        setSyncPeriod(path, data, cm);
                     } catch (Exception e) {
                         LOGGER.warn("init git task error {}/{} - {}", cm.namespace(), cm.name(), e.getMessage());
                         LOGGER.debug("init git task strace", e);
@@ -135,6 +145,7 @@ public class Main {
                             eventCtx.addAsync(path, ociTask);
                         }
                         ociTask.reload(data, yaml);
+                        setSyncPeriod(path, data, cm);
                     } catch (Exception e) {
                         LOGGER.warn("init oci task error {}/{} - {}", cm.namespace(), cm.name(), e.getMessage());
                         LOGGER.debug("init oci task strace", e);
@@ -168,11 +179,28 @@ public class Main {
             String[] items = uri.getPath().split("/");
             if (items.length == 4 && Objects.equals(items[2], "repo")) {
                 String path = REPO_PREFIX + items[3];
-                LOGGER.info("create repoTask {}", path);
-                RepoTask repoTask = new RepoTask(kubeService, repoService, items[3], opsNamespaces);
-                eventCtx.addAsync(path, repoTask);
-                eventCtx.exec(path);
+                // keep the task registered: a per-host task lets two registries coalesce
+                // independently, instead of one of them being dropped by the shared /repo/ event
+                if (eventCtx.task(path) == null) {
+                    LOGGER.info("create repoTask {}", path);
+                    eventCtx.addAsync(path, new RepoTask(kubeService, repoService, items[3], opsNamespaces));
+                    // repo tasks have no configmap of their own, so their period comes from the env
+                    try {
+                        eventCtx.setPeriod(path, Period.parse(System.getenv("REPO_SYNC_PERIOD")));
+                    } catch (Exception e) {
+                        LOGGER.warn("ignore invalid REPO_SYNC_PERIOD - {}", e.getMessage());
+                    }
+                }
+                eventCtx.exec(path, data);
             }
+        }
+    }
+
+    private void setSyncPeriod(String path, GitOpsData data, ConfigMap cm) {
+        try {
+            eventCtx.setPeriod(path, Period.parse(data.syncPeriod()));
+        } catch (Exception e) {
+            LOGGER.warn("ignore invalid syncPeriod {}/{} - {}", cm.namespace(), cm.name(), e.getMessage());
         }
     }
 

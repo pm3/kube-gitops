@@ -10,5 +10,6 @@ public record GitOpsData(GitData git,
                          List<String> namespacesInclude,
                          List<String> namespacesExclude,
                          String cronExpression,
+                         String syncPeriod,
                          WebhookData webhook) {
 }
