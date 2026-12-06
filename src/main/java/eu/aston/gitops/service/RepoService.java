@@ -19,8 +19,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.time.Duration;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class RepoService {
@@ -85,17 +87,30 @@ public class RepoService {
         }
     }
 
-    public String imageHash(String image) {
+    /**
+     * Every digest under which a tag can legitimately be running.
+     * <p>
+     * For a plain image that is a single digest. For a multi-platform image (a manifest list or
+     * an OCI index, which is what buildx and attestations produce) the registry reports the digest
+     * of the index, while a pod reports the digest of the one platform manifest it actually runs.
+     * Comparing those two can never match, so the sub-manifest digests are collected as well and
+     * a pod counts as up to date when it runs any of them.
+     *
+     * @return the accepted digests, or an empty set when the registry could not be asked - never
+     * treat an empty set as "out of date", it means "unknown"
+     */
+    public Set<String> imageDigests(String image) {
         String[] name = parseImageName(image);
         if (name != null) {
             try {
-                return containerDigest(name[0], name[1], name[2]);
+                return containerDigests(name[0], name[1], name[2]);
             } catch (Exception e) {
                 LOGGER.warn("containerDigest error ({},{},{}) {}", name[0], name[1], name[2], e.getMessage());
+                return Set.of();
             }
         }
         LOGGER.debug("no parse image {}", image);
-        return null;
+        return Set.of();
     }
 
     private String[] parseImageName(String image) {
@@ -115,13 +130,19 @@ public class RepoService {
     }
 
 
-    public String
-    containerDigest(String remote, String name, String version) throws Exception {
+    public Set<String> containerDigests(String remote, String name, String version) throws Exception {
         String uri = "https://" + remote + "/v2/" + name + "/manifests/" + version;
         String auth = cacheAuthorize.get(remote);
         HttpRequest.Builder b = HttpRequest.newBuilder().GET().uri(new URI(uri));
-        b.header("Accept", "application/vnd.docker.distribution.manifest.v2+json");
+        // Every manifest type must be listed. A registry converts an image whose type is missing
+        // here into one that is, and then reports the digest of that conversion - a digest no pod
+        // can ever report, so the pod looks permanently out of date and gets deleted on every run.
+        // This bit the oci.image.manifest.v1 images: they were absent and ACR served them as
+        // docker manifest.v2 under a different digest.
         b.header("Accept", "application/vnd.oci.image.index.v1+json");
+        b.header("Accept", "application/vnd.docker.distribution.manifest.list.v2+json");
+        b.header("Accept", "application/vnd.oci.image.manifest.v1+json");
+        b.header("Accept", "application/vnd.docker.distribution.manifest.v2+json");
         b.timeout(Duration.ofSeconds(10));
         if (auth != null) {
             b.header("Authorization", "Basic " + auth);
@@ -133,7 +154,31 @@ public class RepoService {
                 LOGGER.debug("response: {}", resp.body());
             }
         }
-        return resp.headers().firstValue("Docker-Content-Digest").orElse(null);
+        if (resp.statusCode() != 200) {
+            LOGGER.warn("containerDigest {} {} {} - response code {}", remote, name, version, resp.statusCode());
+            return Set.of();
+        }
+        return collectDigests(resp.headers().firstValue("Docker-Content-Digest").orElse(null), resp.body());
+    }
+
+    /** The digest of the document itself plus, for an index or manifest list, every sub-manifest. */
+    static Set<String> collectDigests(String headerDigest, String body) {
+        Set<String> digests = new LinkedHashSet<>();
+        if (headerDigest != null) {
+            digests.add(headerDigest);
+        }
+        try {
+            JsonElement root = JsonParser.parseString(body);
+            List<String> sub = GsonPath.arrayMap(root, (e) -> GsonPath.str(e, "digest"), "manifests", "*");
+            for (String d : sub) {
+                if (d != null) {
+                    digests.add(d);
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.debug("manifest body is not an index: {}", e.getMessage());
+        }
+        return digests;
     }
 
     /**
