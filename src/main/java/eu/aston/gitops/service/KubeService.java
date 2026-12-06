@@ -3,6 +3,7 @@ package eu.aston.gitops.service;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonParser;
+import com.google.gson.stream.JsonReader;
 import eu.aston.gitops.kube.ConfigMap;
 import eu.aston.gitops.kube.Pod;
 import eu.aston.gitops.kube.Secret;
@@ -12,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.File;
+import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
@@ -110,8 +112,12 @@ public class KubeService {
         try {
             StringBuilder out = new StringBuilder();
             ExecProcess.execBuilder(new File("."), cmd, out);
-            JsonElement root = JsonParser.parseString(out.toString());
-            JsonArray arr = root.getAsJsonObject().get("items").getAsJsonArray();
+            JsonElement root = parseKubeJson(out.toString());
+            JsonElement items = root.isJsonObject() ? root.getAsJsonObject().get("items") : null;
+            if (items == null || !items.isJsonArray()) {
+                throw new IllegalStateException("missing items in kubectl json response");
+            }
+            JsonArray arr = items.getAsJsonArray();
             return arr.asList().stream()
                     .map(convert)
                     .toList();
@@ -126,12 +132,53 @@ public class KubeService {
         try {
             StringBuilder out = new StringBuilder();
             ExecProcess.execBuilder(new File("."), cmd, out);
-            JsonElement root = JsonParser.parseString(out.toString());
+            JsonElement root = parseKubeJson(out.toString());
             return convert.apply(root);
         } catch (Exception e) {
             LOGGER.warn("exec kubectl {}", e.getMessage());
             LOGGER.debug("exec kubectl trace", e);
             return null;
         }
+    }
+
+    /**
+     * kubectl can mix warnings (deprecation notices, auth plugin messages, ...) into its stdout,
+     * before or after the json document. Parse only the json part instead of failing on the whole output.
+     */
+    static JsonElement parseKubeJson(String out) {
+        int start = jsonStart(out);
+        if (start < 0) {
+            throw new IllegalStateException("no json in kubectl output: " + shorten(out));
+        }
+        if (start > 0) {
+            LOGGER.warn("ignore kubectl output before json: {}", shorten(out.substring(0, start)));
+        }
+        try (JsonReader reader = new JsonReader(new StringReader(out.substring(start)))) {
+            // parseReader(JsonReader) reads a single value and ignores anything trailing it
+            return JsonParser.parseReader(reader);
+        } catch (Exception e) {
+            throw new IllegalStateException("invalid kubectl json: " + e.getMessage(), e);
+        }
+    }
+
+    private static int jsonStart(String out) {
+        int pos = 0;
+        while (pos < out.length()) {
+            int eol = out.indexOf('\n', pos);
+            int end = eol < 0 ? out.length() : eol;
+            int from = pos;
+            while (from < end && Character.isWhitespace(out.charAt(from))) from++;
+            if (from < end && (out.charAt(from) == '{' || out.charAt(from) == '[')) {
+                return from;
+            }
+            if (eol < 0) break;
+            pos = eol + 1;
+        }
+        return -1;
+    }
+
+    private static String shorten(String s) {
+        String t = s.strip().replace('\n', ' ');
+        return t.length() > 200 ? t.substring(0, 200) + "..." : t;
     }
 }

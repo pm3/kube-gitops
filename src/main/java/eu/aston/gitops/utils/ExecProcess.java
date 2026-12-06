@@ -42,26 +42,22 @@ public class ExecProcess {
             builder.redirectError(ProcessBuilder.Redirect.PIPE);
             LOGGER.debug("{}", String.join(" ", arguments));
             p = builder.start();
-            BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()));
-            while (true) {
-                String l = br.readLine();
-                if (l == null)
-                    break;
-                if (consumer != null) {
-                    consumer.accept(l);
-                } else {
-                    LOGGER.debug(l);
+            // stderr must be drained concurrently, otherwise a process writing many warnings
+            // fills its stderr pipe buffer and blocks while we are still reading stdout
+            Thread errReader = drainError(p);
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
+                while (true) {
+                    String l = br.readLine();
+                    if (l == null)
+                        break;
+                    if (consumer != null) {
+                        consumer.accept(l);
+                    } else {
+                        LOGGER.debug(l);
+                    }
                 }
             }
-            br.close();
-            BufferedReader br2 = new BufferedReader(new InputStreamReader(p.getErrorStream()));
-            while (true) {
-                String l = br2.readLine();
-                if (l == null)
-                    break;
-                LOGGER.info("error: {}", l);
-            }
-            br2.close();
+            errReader.join();
             if (p.waitFor() != 0) {
                 LOGGER.warn("{} - exit code {}", String.join(" ", arguments), p.exitValue());
                 throw new RuntimeException("exitCode " + p.exitValue());
@@ -78,6 +74,24 @@ public class ExecProcess {
             } catch (Exception ignore) {
             }
         }
+    }
+
+    private static Thread drainError(Process p) {
+        Thread t = new Thread(() -> {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getErrorStream()))) {
+                while (true) {
+                    String l = br.readLine();
+                    if (l == null)
+                        break;
+                    LOGGER.info("error: {}", l);
+                }
+            } catch (Exception e) {
+                LOGGER.debug("read stderr error", e);
+            }
+        }, "exec-stderr");
+        t.setDaemon(true);
+        t.start();
+        return t;
     }
 
     public static void deepDelete(File dir, boolean includeDir) {

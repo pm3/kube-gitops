@@ -18,7 +18,8 @@ public class EventCtx {
 
     private final Executor executor = Executors.newSingleThreadExecutor();
     private final Map<String, TaskDef> tasks = new ConcurrentHashMap<>();
-    private final Set<String> waitingTasks = new HashSet<>();
+    // touched from the caller thread (exec) and from the executor thread (localExec)
+    private final Set<String> waitingTasks = ConcurrentHashMap.newKeySet();
     private final List<CronEvent> cronEvents = new ArrayList<>();
 
     record TaskDef(ITask task, boolean async){}
@@ -40,12 +41,19 @@ public class EventCtx {
         TaskDef taskDef = tasks.get(name);
         if (taskDef != null) {
             if(taskDef.async()){
-                if(waitingTasks.contains(name)){
+                // add() is the atomic test-and-set: false means a run is already queued
+                if(!waitingTasks.add(name)){
                     LOGGER.info("ignore locked event {}", name);
                     return false;
                 }
-                waitingTasks.add(name);
-                executor.execute(()->localExec(name, taskDef.task(), data));
+                try {
+                    executor.execute(()->localExec(name, taskDef.task(), data));
+                } catch (RuntimeException e) {
+                    // never leave the event locked when it was not queued
+                    waitingTasks.remove(name);
+                    LOGGER.warn("reject event {} - {}", name, e.getMessage());
+                    return false;
+                }
             } else {
                 localExec(name, taskDef.task(), data);
             }
@@ -69,8 +77,8 @@ public class EventCtx {
 
     private void localExec(String name, ITask task, Map<String, Object> data) {
         LOGGER.info("start event {}", name);
+        waitingTasks.remove(name);
         try {
-            waitingTasks.remove(name);
             task.exec(data);
         } catch (Exception e) {
             LOGGER.warn("event error {} - {}", name, e.getMessage());
