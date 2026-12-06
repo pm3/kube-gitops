@@ -67,7 +67,7 @@ public class ExecProcess {
             throw e;
         } catch (Exception e) {
             LOGGER.warn("call process error {} - {}", String.join(" ", arguments), e.getMessage());
-            LOGGER.warn("call process stack", e);
+            LOGGER.debug("call process stack", e);
         } finally {
             try {
                 if (p != null) p.destroy();

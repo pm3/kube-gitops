@@ -28,7 +28,7 @@ import java.util.*;
 
 public class Main {
 
-    private final Logger LOGGER = LoggerFactory.getLogger(Main.class);
+    private static final Logger LOGGER = LoggerFactory.getLogger(Main.class);
 
     public static final String RELOAD_PATH = "/reload";
     public static final String GIT_PREFIX = "/git/";
@@ -79,11 +79,12 @@ public class Main {
             if (!contextPath.endsWith("/")) contextPath += "/";
             httpServer.createContext("/", new EventHttpHandler(main.eventCtx, contextPath));
             httpServer.start();
-            System.out.println("star web server port " + port);
+            LOGGER.info("start web server port {}", port);
 
             main.reload();
         } catch (Exception e) {
-            System.out.println("start error " + e.getMessage());
+            // the application does not come up at all, so the cause belongs in the log
+            LOGGER.error("start error {}", e.getMessage(), e);
         }
     }
 
@@ -205,10 +206,9 @@ public class Main {
     }
 
     private static void logBuildInfo() {
-        Logger log = LoggerFactory.getLogger(Main.class);
         try (InputStream in = Main.class.getResourceAsStream("/META-INF/build-info.properties")) {
             if (in == null) {
-                log.info("build info: (not available)");
+                LOGGER.info("build info: (not available)");
                 return;
             }
             Properties p = new Properties();
@@ -218,9 +218,9 @@ public class Main {
             String buildTime = p.getProperty("buildTime", "?");
             if (commit != null && commit.startsWith("${")) commit = "n/a";
             if (buildTime != null && buildTime.startsWith("${")) buildTime = "n/a";
-            log.info("build info: version={}, commit={}, buildTime={}", version, commit, buildTime);
+            LOGGER.info("build info: version={}, commit={}, buildTime={}", version, commit, buildTime);
         } catch (Exception e) {
-            log.warn("could not load build info: {}", e.getMessage());
+            LOGGER.warn("could not load build info: {}", e.getMessage());
         }
     }
 
