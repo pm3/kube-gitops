@@ -18,8 +18,15 @@ public class GsonPath {
             if (e.isJsonObject()) {
                 e = e.getAsJsonObject().get(p);
             } else if (e.isJsonArray()) {
-                int pos = Integer.parseInt(p);
-                e = e.getAsJsonArray().get(pos);
+                JsonArray arr = e.getAsJsonArray();
+                int pos;
+                try {
+                    pos = Integer.parseInt(p);
+                } catch (NumberFormatException ex) {
+                    return null;
+                }
+                if (pos < 0 || pos >= arr.size()) return null;
+                e = arr.get(pos);
             } else {
                 return null;
             }

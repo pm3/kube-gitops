@@ -69,24 +69,35 @@ public class KubeService {
         return new Secret(name, namespace, el);
     }
 
-    private static final List<String> rolloutTypes = List.of("StatefulSet", "DaemonSet", "ReplicaSet");
+    private static final List<String> rolloutTypes = List.of("Deployment", "StatefulSet", "DaemonSet");
 
     public void reloadPods(List<Pod> pods) {
         List<String> owners = new ArrayList<>();
         for (Pod pod : pods) {
-            String ownerKind = GsonPath.str(pod.raw(), "metadata", "ownerReferences", "kind");
-            String ownerName = GsonPath.str(pod.raw(), "metadata", "ownerReferences", "name");
-            if (ownerKind != null && ownerName != null) {
-                String key = ownerKind + ":" + ownerName;
+            JsonElement owner = GsonPath.el(pod.raw(), "metadata", "ownerReferences", "0");
+            String ownerKind = GsonPath.str(owner, "kind");
+            String ownerName = GsonPath.str(owner, "name");
+            if ("ReplicaSet".equals(ownerKind) && ownerName != null) {
+                //kubectl rollout restart nepodporuje ReplicaSet, hladame jej Deployment
+                JsonElement rsOwner = getReplicaSetOwner(pod.namespace(), ownerName);
+                ownerKind = GsonPath.str(rsOwner, "kind");
+                ownerName = GsonPath.str(rsOwner, "name");
+            }
+            if (ownerKind != null && ownerName != null && rolloutTypes.contains(ownerKind)) {
+                String key = pod.namespace() + "/" + ownerKind + ":" + ownerName;
                 if (owners.contains(key)) continue;
                 owners.add(key);
-                if (rolloutTypes.contains(ownerKind)) {
-                    kubeCall(List.of("kubectl", "rollout", "restart", ownerKind, "-n", pod.namespace(), ownerName));
-                    continue;
-                }
+                kubeCall(List.of("kubectl", "rollout", "restart", ownerKind, "-n", pod.namespace(), ownerName));
+                continue;
             }
             kubeCall(List.of("kubectl", "delete", "pod", "-n", pod.namespace(), pod.name()));
         }
+    }
+
+    private JsonElement getReplicaSetOwner(String namespace, String name) {
+        JsonElement rs = kubeGet1(List.of("kubectl", "get", "replicaset", "-n", namespace, name, "-ojson"),
+                                  Function.identity());
+        return GsonPath.el(rs, "metadata", "ownerReferences", "0");
     }
 
     public void deletePod(String namespace, String name) {
