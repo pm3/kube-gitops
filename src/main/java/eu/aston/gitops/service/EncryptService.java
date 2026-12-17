@@ -125,7 +125,9 @@ public class EncryptService {
     private String parseContentEnc(String content, SecretKeySpec secretKey) throws IOException {
         Pattern p = Pattern.compile("enc\\(([a-zA-Z0-9+/=]+)\\)");
         Matcher m = p.matcher(content);
-        String content2 = m.replaceAll(r -> decrypt(r.group(1), secretKey));
+        // quoteReplacement is required: replaceAll expands \ and $ in the replacement, which eats
+        // backslashes out of decrypted values (\n in a JSON private key) and throws on $ + letter
+        String content2 = m.replaceAll(r -> Matcher.quoteReplacement(decrypt(r.group(1), secretKey)));
         return !content.equals(content2) ? content2 : null;
     }
 
