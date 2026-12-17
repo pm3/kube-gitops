@@ -54,7 +54,9 @@ public class RepoService {
     public void addStorageSecrets(String namespace, List<String> storageSecrets) {
         if (storageSecrets != null) {
             for (String n : storageSecrets) {
-                String key = "secret:" + n;
+                // the namespace belongs in the key: the same secret name in two namespaces can
+                // hold different credentials, and without it the second one is never loaded
+                String key = "secret:" + namespace + "/" + n;
                 if (!cacheAuthorize.containsKey(key)) {
                     cacheAuthorize.put(key, key);
                     Secret secret = kubeService.getSecret(namespace, n);
@@ -66,7 +68,7 @@ public class RepoService {
         }
     }
 
-    private void createAuth(String dockerJsonB64) {
+    void createAuth(String dockerJsonB64) {
         if (dockerJsonB64 != null) {
             String json = new String(Base64.getDecoder().decode(dockerJsonB64), StandardCharsets.UTF_8);
             JsonElement root = JsonParser.parseString(json);
@@ -77,14 +79,40 @@ public class RepoService {
                     String user = GsonPath.str(root, "auths", host, "username");
                     String password = GsonPath.str(root, "auths", host, "password");
                     if (user != null && password != null) {
-                        auth = user + ":" + password;
+                        // the header carries base64(user:password), not the pair itself
+                        auth = Base64.getEncoder().encodeToString(
+                                (user + ":" + password).getBytes(StandardCharsets.UTF_8));
                     }
                 }
                 if (auth != null) {
-                    cacheAuthorize.put(host, auth);
+                    cacheAuthorize.put(registryHost(host), auth);
                 }
             }
         }
+    }
+
+    /** The Basic credentials cached for a registry host, or null; for tests. */
+    String cachedAuth(String host) {
+        return cacheAuthorize.get(host);
+    }
+
+    /**
+     * The bare registry host a pod's image name carries. docker login writes the host into
+     * .dockerconfigjson with a scheme, and Docker Hub with a /v1/ suffix on top ("https://
+     * index.docker.io/v1/"), while an image name has neither - stored unnormalised, the lookup
+     * misses and the request goes out with no Authorization at all, which a registry answers 401.
+     */
+    static String registryHost(String host) {
+        String h = host;
+        int scheme = h.indexOf("://");
+        if (scheme >= 0) {
+            h = h.substring(scheme + 3);
+        }
+        int slash = h.indexOf('/');
+        if (slash > 0) {
+            h = h.substring(0, slash);
+        }
+        return h;
     }
 
     /**
